@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { User } from '../types';
+import { apiFetch } from '../lib/api';
 
 interface AuthContextType {
   user: User | null;
@@ -8,6 +9,7 @@ interface AuthContextType {
   logout: () => void;
   isLoading: boolean;
   updateProfile: (updates: Partial<User>) => Promise<void>;
+  refreshSession: () => Promise<boolean>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -25,7 +27,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    // Check if user is logged in (simulate checking localStorage/API)
+    // First, hydrate from localStorage for fast UI, then try to sync with server session (NextAuth)
     const savedUser = localStorage.getItem('hackverse_user');
     if (savedUser) {
       try {
@@ -38,55 +40,69 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         localStorage.removeItem('hackverse_user');
       }
     }
-    setIsLoading(false);
+
+    // Attempt to read user from server session cookies
+    (async () => {
+      await refreshSession();
+      setIsLoading(false);
+    })();
   }, []);
 
   const login = async (email: string, password: string) => {
     setIsLoading(true);
     try {
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      // Mock user data based on email
-      const mockUser: User = {
-        id: Math.random().toString(36).substr(2, 9),
-        email,
-        name: email.split('@')[0].replace(/[^a-zA-Z]/g, ' ').replace(/\b\w/g, l => l.toUpperCase()),
-        role: email.includes('organizer') ? 'organizer' : 
-              email.includes('judge') ? 'judge' : 'participant',
+      const resp = await apiFetch<{ token: string; user: { id: string; email: string; name?: string; role: string } }>(
+        '/api/auth/login',
+        { method: 'POST', body: { email, password } }
+      );
+      localStorage.setItem('hackhub_token', resp.token);
+      const normalized: User = {
+        id: resp.user.id,
+        email: resp.user.email,
+        name: resp.user.name || email.split('@')[0],
+        role: (resp.user.role?.toLowerCase?.() as any) || 'participant',
         createdAt: new Date(),
         avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${email}`,
-        socialLinks: {
-          github: `https://github.com/${email.split('@')[0]}`,
-          linkedin: `https://linkedin.com/in/${email.split('@')[0]}`,
-        }
+        socialLinks: {}
       };
-      
-      setUser(mockUser);
-      localStorage.setItem('hackverse_user', JSON.stringify(mockUser));
+      setUser(normalized);
+      localStorage.setItem('hackverse_user', JSON.stringify(normalized));
     } finally {
       setIsLoading(false);
     }
   };
 
+  const refreshSession = async (): Promise<boolean> => {
+    try {
+      const sessionUser = await apiFetch<{ id: string; email: string; name?: string; role?: string }>(
+        '/api/users/me',
+        { method: 'GET' }
+      );
+      if (sessionUser?.id) {
+        const normalized: User = {
+          id: sessionUser.id,
+          email: sessionUser.email,
+          name: sessionUser.name || sessionUser.email.split('@')[0],
+          role: (sessionUser.role?.toLowerCase?.() as any) || 'participant',
+          createdAt: new Date(),
+          avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${sessionUser.email}`,
+          socialLinks: {}
+        };
+        setUser(normalized);
+        localStorage.setItem('hackverse_user', JSON.stringify(normalized));
+        return true;
+      }
+    } catch (_e) {
+      // Not logged in via session; ignore
+    }
+    return false;
+  };
+
   const register = async (email: string, password: string, name: string, role: User['role']) => {
     setIsLoading(true);
     try {
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      const newUser: User = {
-        id: Math.random().toString(36).substr(2, 9),
-        email,
-        name,
-        role,
-        createdAt: new Date(),
-        avatar: `https://api.dicebear.com/7.x/avataaars/svg?seed=${email}`,
-        socialLinks: {}
-      };
-      
-      setUser(newUser);
-      localStorage.setItem('hackverse_user', JSON.stringify(newUser));
+      await apiFetch('/api/auth/register', { method: 'POST', body: { email, password, name, role: role.toUpperCase() } });
+      await login(email, password);
     } finally {
       setIsLoading(false);
     }
@@ -103,10 +119,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = () => {
     setUser(null);
     localStorage.removeItem('hackverse_user');
+    localStorage.removeItem('hackhub_token');
   };
 
   return (
-    <AuthContext.Provider value={{ user, login, register, logout, isLoading, updateProfile }}>
+    <AuthContext.Provider value={{ user, login, register, logout, isLoading, updateProfile, refreshSession }}>
       {children}
     </AuthContext.Provider>
   );

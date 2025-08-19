@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { 
   Upload, 
@@ -25,6 +25,7 @@ import { Tabs } from '../../components/ui/Tabs';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../hooks/useToast';
 import { Submission, Event } from '../../types';
+import { apiFetch } from '../../lib/api';
 
 export const ProjectSubmissions: React.FC = () => {
   const { user } = useAuth();
@@ -33,6 +34,7 @@ export const ProjectSubmissions: React.FC = () => {
   const [activeTab, setActiveTab] = useState('submissions');
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
+  const [registeredEventIds, setRegisteredEventIds] = useState<string[]>([]);
   const [showSubmissionModal, setShowSubmissionModal] = useState(false);
   const [selectedSubmission, setSelectedSubmission] = useState<Submission | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -59,7 +61,143 @@ export const ProjectSubmissions: React.FC = () => {
     loadSubmissionsData();
   }, []);
 
+  // Load registered events for the current user
+  useEffect(() => {
+    (async () => {
+      if (!user) return;
+      let idsFromApi: string[] = [];
+      let idsFromLocalRegs: string[] = [];
+      let idsFromTeams: string[] = [];
+      try {
+        const regs = await apiFetch<any[]>(`/api/registrations`);
+        // Many backends already scope to current user; if so, don't over-filter
+        idsFromApi = (regs || [])
+          .map(r => r.event?.id || r.eventId)
+          .filter(Boolean);
+        // If the API clearly includes user fields, prefer filtering
+        const filtered = (regs || [])
+          .filter(r => (r.userId === user.id) || (r.user?.id === user.id))
+          .map(r => r.event?.id || r.eventId)
+          .filter(Boolean);
+        if (filtered.length > 0) idsFromApi = filtered;
+      } catch {}
+      try {
+        const localRegs: Array<{ eventId: string; teamId?: string }> = JSON.parse(localStorage.getItem(`hv_regs_${user.id}`) || '[]');
+        idsFromLocalRegs = localRegs.map(r => r.eventId);
+      } catch {}
+      try {
+        const localTeams: Array<{ eventId: string }> = JSON.parse(localStorage.getItem(`hv_myteams_${user.id}`) || '[]');
+        idsFromTeams = localTeams.map(t => t.eventId);
+      } catch {}
+      const finalIds = idsFromApi.length > 0
+        ? idsFromApi
+        : (idsFromLocalRegs.length > 0 ? idsFromLocalRegs : idsFromTeams);
+      setRegisteredEventIds(Array.from(new Set(finalIds)));
+    })();
+  }, [user?.id]);
+
+  // Ensure we have detailed events for each registered event id
+  useEffect(() => {
+    (async () => {
+      if (registeredEventIds.length === 0) return;
+      // Determine which registered IDs we still need to load
+      const missing = registeredEventIds.filter(id => !events.some(e => e.id === id));
+      if (missing.length === 0) return;
+      const fetched: Event[] = [];
+      for (const id of missing) {
+        try {
+          const e = await apiFetch<any>(`/api/events/${id}`);
+          if (e) {
+            fetched.push({
+              id: e.id,
+              title: e.name || e.title || 'Event',
+              description: e.description || '',
+              theme: e.theme || 'General',
+              startDate: new Date(e.startAt || Date.now()),
+              endDate: new Date(e.endAt || Date.now()),
+              registrationDeadline: new Date(e.startAt || Date.now()),
+              mode: e.online ? 'online' : 'hybrid',
+              location: e.location || (e.online ? 'Virtual' : ''),
+              maxTeamSize: 4,
+              prizes: [],
+              sponsors: [],
+              tracks: [],
+              rules: e.rules || '',
+              timeline: [],
+              organizerId: e.organizerId || '',
+              status: 'published',
+              registrations: (e.registrations || []).length || 0,
+              maxParticipants: 200,
+              bannerUrl: e.bannerUrl || '',
+              rounds: (e.rounds || [
+                {
+                  id: 'round-1',
+                  name: 'Initial Submission',
+                  description: 'Submit your MVP',
+                  startDate: new Date(e.startAt || Date.now()),
+                  endDate: new Date(e.endAt || Date.now()),
+                  criteria: [
+                    { name: 'Innovation', description: 'Originality', maxScore: 25 },
+                    { name: 'Technical Implementation', description: 'Code quality', maxScore: 25 },
+                    { name: 'Impact', description: 'Real-world value', maxScore: 25 },
+                    { name: 'Presentation', description: 'Demo quality', maxScore: 25 },
+                  ],
+                },
+              ]),
+            } as Event);
+          }
+        } catch {}
+      }
+      if (fetched.length > 0) {
+        const merged = [...events, ...fetched].reduce<Record<string, Event>>((acc, ev) => {
+          acc[ev.id] = acc[ev.id] || ev;
+          return acc;
+        }, {});
+        setEvents(Object.values(merged));
+      }
+    })();
+  }, [registeredEventIds, events]);
+
+  // Auto-select the only registered event when opening the modal
+  useEffect(() => {
+    if (
+      showSubmissionModal &&
+      !selectedSubmission &&
+      submissionData.eventId === '' &&
+      registeredEventIds.length === 1
+    ) {
+      const eid = registeredEventIds[0];
+      const selectedEvent = events.find(e => e.id === eid);
+      setSubmissionData(prev => ({
+        ...prev,
+        eventId: eid,
+        roundId: selectedEvent?.rounds?.[0]?.id || ''
+      }));
+    }
+  }, [showSubmissionModal, selectedSubmission, submissionData.eventId, registeredEventIds, events]);
+
   const loadSubmissionsData = async () => {
+    // Try API first
+    try {
+      const list = await apiFetch<any[]>(`/api/submissions`);
+      const mapped: Submission[] = (list || []).map((s: any) => ({
+        id: String(s._id || s.id),
+        teamId: s.teamId,
+        eventId: s.eventId,
+        roundId: 'round-1',
+        title: s.title,
+        description: s.description || '',
+        githubUrl: s.repoUrl,
+        demoUrl: '',
+        videoUrl: '',
+        documents: (s.files || []).map((f: any, idx: number) => ({ id: `${s._id}-f-${idx}`, name: f.name, url: f.url, type: f.contentType || 'application/octet-stream', size: f.size || 0 })),
+        submittedAt: new Date(s.createdAt || Date.now()),
+        status: 'submitted',
+        scores: [],
+        feedback: [],
+      }));
+      setSubmissions(mapped);
+    } catch {}
     // Mock data - in real app, fetch from API
     const mockEvents: Event[] = [
       {
@@ -186,7 +324,61 @@ export const ProjectSubmissions: React.FC = () => {
       }
     ];
 
-    setEvents(mockEvents);
+    // If organizer-created events exist in local storage, merge them in so they appear for selection
+    const organizerEvents: Event[] = (() => {
+      try {
+        const all: Event[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i) as string;
+          if (key && key.startsWith('hv_events_')) {
+            const list = JSON.parse(localStorage.getItem(key) || '[]');
+            list.forEach((e: any) => all.push({
+              id: e.id,
+              title: e.title,
+              description: e.description || '',
+              theme: e.theme || 'General',
+              startDate: new Date(e.startDate),
+              endDate: new Date(e.endDate),
+              registrationDeadline: new Date(e.registrationDeadline),
+              mode: e.mode,
+              location: e.location || '',
+              maxTeamSize: e.maxTeamSize || 4,
+              prizes: e.prizes || [],
+              sponsors: e.sponsors || [],
+              tracks: e.tracks || [],
+              rules: e.rules || '',
+              timeline: e.timeline || [],
+              organizerId: e.organizerId,
+              status: e.status || 'published',
+              registrations: e.registrations || 0,
+              bannerUrl: e.bannerUrl || '',
+              rounds: (e.rounds || [
+                {
+                  id: 'round-1',
+                  name: 'Initial Submission',
+                  description: 'Submit your MVP',
+                  startDate: new Date(e.startDate),
+                  endDate: new Date(e.endDate),
+                  criteria: [
+                    { name: 'Innovation', description: 'Originality', maxScore: 25 },
+                    { name: 'Technical Implementation', description: 'Code quality', maxScore: 25 },
+                    { name: 'Impact', description: 'Real-world value', maxScore: 25 },
+                    { name: 'Presentation', description: 'Demo quality', maxScore: 25 }
+                  ]
+                }
+              ])
+            } as Event));
+          }
+        }
+        return all;
+      } catch { return []; }
+    })();
+
+    const merged = [...mockEvents, ...organizerEvents].reduce<Record<string, Event>>((acc, ev) => {
+      acc[ev.id] = acc[ev.id] || ev;
+      return acc;
+    }, {});
+    setEvents(Object.values(merged));
     setSubmissions(mockSubmissions);
   };
 
@@ -239,31 +431,27 @@ export const ProjectSubmissions: React.FC = () => {
     setIsLoading(true);
     try {
       await simulateUpload();
-      
-      const newSubmission: Submission = {
-        id: `sub-${Date.now()}`,
-        teamId: 'team-1',
-        eventId: submissionData.eventId || 'event-1',
-        roundId: submissionData.roundId || 'round-1',
-        title: submissionData.title,
-        description: submissionData.description,
-        githubUrl: submissionData.githubUrl,
-        demoUrl: submissionData.demoUrl,
-        videoUrl: submissionData.videoUrl,
-        documents: submissionData.files.map((file, index) => ({
-          id: `doc-${Date.now()}-${index}`,
+      const base64Files = await Promise.all(
+        submissionData.files.map(async (file) => ({
           name: file.name,
-          url: `https://storage.example.com/${file.name}`,
-          type: file.type,
-          size: file.size
-        })),
-        submittedAt: new Date(),
-        status: 'submitted',
-        scores: [],
-        feedback: []
-      };
-
-      setSubmissions(prev => [...prev, newSubmission]);
+          contentType: file.type,
+          size: file.size,
+        }))
+      );
+      // Only send metadata; backend supports direct file URLs as well
+      await apiFetch(`/api/submissions`, {
+        method: 'POST',
+        body: {
+          eventId: submissionData.eventId || 'event-1',
+          teamId: 'team-1',
+          title: submissionData.title,
+          description: submissionData.description,
+          repoUrl: submissionData.githubUrl,
+          files: base64Files,
+        },
+      });
+      // Refresh list
+      await loadSubmissionsData();
       setShowSubmissionModal(false);
       setSubmissionData({
         eventId: '',
@@ -675,13 +863,23 @@ export const ProjectSubmissions: React.FC = () => {
               </label>
               <select
                 value={submissionData.eventId}
-                onChange={(e) => setSubmissionData(prev => ({ ...prev, eventId: e.target.value }))}
+                onChange={(e) => {
+                  const eid = e.target.value;
+                  const selectedEvent = events.find(ev => ev.id === eid);
+                  setSubmissionData(prev => ({
+                    ...prev,
+                    eventId: eid,
+                    roundId: selectedEvent?.rounds?.[0]?.id || ''
+                  }));
+                }}
                 className="neon-input w-full px-4 py-2.5 text-white rounded-lg bg-black/90 focus:border-neon-green focus:shadow-[0_0_10px_rgba(0,255,136,0.5)]"
               >
                 <option value="">Select Event</option>
-                {events.map(event => (
-                  <option key={event.id} value={event.id}>{event.title}</option>
-                ))}
+                {events
+                  .filter(ev => registeredEventIds.includes(ev.id))
+                  .map(event => (
+                    <option key={event.id} value={event.id}>{event.title}</option>
+                  ))}
               </select>
             </div>
             

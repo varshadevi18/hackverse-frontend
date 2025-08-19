@@ -5,6 +5,7 @@ import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../hooks/useToast';
+import { apiFetch } from '../../lib/api';
 
 type NewEventForm = {
   title: string;
@@ -67,6 +68,25 @@ export const CreateEvent: React.FC = () => {
     }
     setIsLoading(true);
     try {
+      // Try backend API first
+      try {
+        await apiFetch('/api/events', {
+          method: 'POST',
+          body: {
+            name: form.title.trim(),
+            description: form.description.trim(),
+            theme: form.theme.trim(),
+            online: form.mode !== 'offline',
+            location: form.location.trim() || (form.mode === 'online' ? 'Virtual' : ''),
+            startAt: new Date(form.startDate).toISOString(),
+            endAt: new Date(form.endDate).toISOString(),
+            tracks: [],
+            rules: [],
+            prizes: [],
+            sponsors: [],
+          },
+        });
+      } catch {}
       await new Promise((r) => setTimeout(r, 600));
       const existing = JSON.parse(localStorage.getItem(storageKey) || '[]');
       const id = Math.random().toString(36).slice(2, 10);
@@ -150,5 +170,6 @@ export const CreateEvent: React.FC = () => {
 };
 
 export default CreateEvent;
+
 
 

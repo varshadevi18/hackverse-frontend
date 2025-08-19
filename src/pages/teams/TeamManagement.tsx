@@ -10,10 +10,6 @@ import {
   Copy,
   Check,
   MessageSquare,
-  Settings,
-  Calendar,
-  Trophy,
-  Target,
   ArrowRight
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
@@ -23,11 +19,20 @@ import { Modal } from '../../components/ui/Modal';
 import { Tabs } from '../../components/ui/Tabs';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../hooks/useToast';
-import { Team, TeamMember, TeamInvite } from '../../types';
+import { Team, TeamInvite } from '../../types';
+import { useLocation } from 'react-router-dom';
+import { apiFetch } from '../../lib/api';
 
 export const TeamManagement: React.FC = () => {
   const { user } = useAuth();
   const { toast } = useToast();
+  const params = new URLSearchParams(useLocation().search);
+  const initialEventId = params.get('event') || '';
+  const initialTeamId = params.get('team') || '';
+  const initialAction = (params.get('action') || '').toLowerCase();
+  const myTeamsStorageKey = `hv_myteams_${user?.id || 'anon'}`;
+  const availableTeamsStorageKey = `hv_available_teams_${user?.id || 'anon'}`;
+  const invitesStorageKey = `hv_invites_${user?.id || 'anon'}`;
   
   const [activeTab, setActiveTab] = useState('my-teams');
   const [myTeams, setMyTeams] = useState<Team[]>([]);
@@ -36,12 +41,15 @@ export const TeamManagement: React.FC = () => {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showChatModal, setShowChatModal] = useState(false);
   const [selectedTeam, setSelectedTeam] = useState<Team | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [inviteCode, setInviteCode] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [copiedCode, setCopiedCode] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [chatMessages, setChatMessages] = useState<Array<{ id: string; userId: string; content: string; createdAt: string }>>([]);
+  const [chatInput, setChatInput] = useState('');
 
   // Create team form
   const [createTeamData, setCreateTeamData] = useState({
@@ -58,12 +66,111 @@ export const TeamManagement: React.FC = () => {
     { id: 'invites', label: 'Invitations', icon: <Mail className="w-4 h-4" /> }
   ];
 
+  const deriveInviteCode = (teamId: string) => {
+    try {
+      const base = teamId.replace(/[^a-zA-Z0-9]/g, '').slice(-8);
+      return `HV-${base}`.toUpperCase();
+    } catch {
+      return 'CODE';
+    }
+  };
+
+  const loadChat = async (team: Team) => {
+    try {
+      const list = await apiFetch<any[]>(`/api/chats?eventId=${encodeURIComponent(team.eventId)}&teamId=${encodeURIComponent(team.id)}`);
+      const mapped = (list || []).map((m: any) => ({ id: String(m._id || m.id), userId: m.userId, content: m.content, createdAt: m.createdAt }));
+      setChatMessages(mapped);
+    } catch {
+      setChatMessages([]);
+    }
+  };
+
+  const sendChat = async () => {
+    if (!selectedTeam || !chatInput.trim()) return;
+    const content = chatInput.trim();
+    setChatInput('');
+    try {
+      const msg = await apiFetch<any>(`/api/chats`, { method: 'POST', body: { eventId: selectedTeam.eventId, teamId: selectedTeam.id, content } });
+      setChatMessages(prev => [{ id: String(msg._id || Date.now()), userId: user?.id || 'me', content, createdAt: new Date().toISOString() }, ...prev]);
+    } catch {
+      setChatMessages(prev => [{ id: String(Date.now()), userId: user?.id || 'me', content, createdAt: new Date().toISOString() }, ...prev]);
+    }
+  };
+
   useEffect(() => {
     loadTeamsData();
+    if (initialEventId) {
+      setActiveTab('my-teams');
+      setShowCreateModal(true);
+      setCreateTeamData(prev => ({ ...prev, eventId: initialEventId }));
+    }
+    if (initialTeamId) {
+      setActiveTab('my-teams');
+      // Optionally scroll to the team card once teams load
+      setTimeout(() => {
+        const el = document.getElementById(`team-${initialTeamId}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 300);
+    }
+    if (initialAction === 'join') {
+      setActiveTab('my-teams');
+      setShowJoinModal(true);
+    }
+    if (initialAction === 'create' && !initialEventId) {
+      setActiveTab('my-teams');
+      setShowCreateModal(true);
+    }
   }, []);
 
   const loadTeamsData = async () => {
-    // Mock data - in real app, fetch from API
+    // Load from local storage first
+    const localMyTeams: Team[] = (() => {
+      try { return JSON.parse(localStorage.getItem(myTeamsStorageKey) || '[]'); } catch { return []; }
+    })();
+    const localAvailableTeams: Team[] = (() => {
+      try { return JSON.parse(localStorage.getItem(availableTeamsStorageKey) || '[]'); } catch { return []; }
+    })();
+    const localInvites: TeamInvite[] = (() => {
+      try { return JSON.parse(localStorage.getItem(invitesStorageKey) || '[]'); } catch { return []; }
+    })();
+
+    if (localMyTeams.length > 0) setMyTeams(localMyTeams);
+    if (localAvailableTeams.length > 0) setAvailableTeams(localAvailableTeams);
+    if (localInvites.length > 0) setInvites(localInvites);
+
+    // Try backend and merge
+    try {
+      const myTeamsApi = await apiFetch<any[]>(`/api/teams`);
+      if (Array.isArray(myTeamsApi)) {
+        const mapped: Team[] = myTeamsApi.map((t: any) => ({
+          id: t.id,
+          name: t.name,
+          eventId: t.eventId,
+          leaderId: t.members?.[0]?.userId || user?.id || '',
+          members: (t.members || []).map((m: any) => ({
+            userId: m.userId,
+            name: m.user?.name || '',
+            email: m.user?.email || '',
+            role: 'member',
+            joinedAt: new Date(),
+          })),
+          inviteCode: deriveInviteCode(t.id),
+          maxSize: 5,
+          description: '',
+          skills: [],
+          status: 'forming',
+        }));
+        const merged = [...mapped, ...localMyTeams].reduce<Record<string, Team>>((acc, team) => {
+          acc[team.id] = { ...(acc[team.id] || {} as Team), ...team };
+          return acc;
+        }, {});
+        const mergedList = Object.values(merged);
+        setMyTeams(mergedList);
+        localStorage.setItem(myTeamsStorageKey, JSON.stringify(mergedList));
+      }
+    } catch {}
+
+    // Mock data fallback only if nothing present
     const mockMyTeams: Team[] = [
       {
         id: 'team-1',
@@ -189,9 +296,18 @@ export const TeamManagement: React.FC = () => {
       }
     ];
 
-    setMyTeams(mockMyTeams);
-    setAvailableTeams(mockAvailableTeams);
-    setInvites(mockInvites);
+    if (localMyTeams.length === 0) {
+      setMyTeams(mockMyTeams);
+      localStorage.setItem(myTeamsStorageKey, JSON.stringify(mockMyTeams));
+    }
+    if (localAvailableTeams.length === 0) {
+      setAvailableTeams(mockAvailableTeams);
+      localStorage.setItem(availableTeamsStorageKey, JSON.stringify(mockAvailableTeams));
+    }
+    if (localInvites.length === 0) {
+      setInvites(mockInvites);
+      localStorage.setItem(invitesStorageKey, JSON.stringify(mockInvites));
+    }
   };
 
   const handleCreateTeam = async () => {
@@ -202,32 +318,38 @@ export const TeamManagement: React.FC = () => {
 
     setIsLoading(true);
     try {
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      
+      // Create team via backend
+      const team = await apiFetch<any>(`/api/teams`, { method: 'POST', body: { eventId: createTeamData.eventId, name: createTeamData.name } });
+      // Ensure current user is a member (backend already adds creator)
       const newTeam: Team = {
-        id: `team-${Date.now()}`,
-        name: createTeamData.name,
-        eventId: createTeamData.eventId || 'event-1',
-        leaderId: user?.id || 'user-1',
-        members: [{
-          userId: user?.id || 'user-1',
-          name: user?.name || 'User',
-          email: user?.email || 'user@example.com',
-          role: 'leader',
+        id: team.id,
+        name: team.name,
+        eventId: team.eventId,
+        leaderId: user?.id || '',
+        members: (team.members || [{ userId: user?.id, user: { name: user?.name, email: user?.email } }]).map((m: any) => ({
+          userId: m.userId,
+          name: m.user?.name || 'Member',
+          email: m.user?.email || '',
+          role: m.userId === user?.id ? 'leader' : 'member',
           joinedAt: new Date(),
-          skills: createTeamData.skills.split(',').map(s => s.trim()).filter(Boolean)
-        }],
-        inviteCode: Math.random().toString(36).substr(2, 9).toUpperCase(),
+          skills: []
+        })),
+        inviteCode: deriveInviteCode(team.id),
         maxSize: createTeamData.maxSize,
         description: createTeamData.description,
         skills: createTeamData.skills.split(',').map(s => s.trim()).filter(Boolean),
         status: 'forming'
       };
 
-      setMyTeams(prev => [...prev, newTeam]);
+      setMyTeams(prev => {
+        const updated = [...prev, newTeam];
+        localStorage.setItem(myTeamsStorageKey, JSON.stringify(updated));
+        return updated;
+      });
       setShowCreateModal(false);
       setCreateTeamData({ name: '', description: '', maxSize: 4, skills: '', eventId: '' });
       toast.success('Team created!', `${newTeam.name} has been created successfully`);
+      // Stay on My Teams after creation so user can manage/invite members
     } catch (error) {
       toast.error('Failed to create team', 'Please try again');
     } finally {
@@ -243,35 +365,53 @@ export const TeamManagement: React.FC = () => {
 
     setIsLoading(true);
     try {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      // Find team by invite code
-      const team = availableTeams.find(t => t.inviteCode === inviteCode.toUpperCase());
+      // Try to find team by invite code in available list (fallback)
+      let team = availableTeams.find(t => (t.inviteCode || '').toUpperCase() === inviteCode.toUpperCase());
+      if (!team) {
+        // If not in local list, try backend fetch of all teams then match
+        try {
+          const all = await apiFetch<any[]>(`/api/teams`);
+          const match = (all || []).find((t: any) => deriveInviteCode(t.id).toUpperCase() === inviteCode.toUpperCase());
+          if (match) {
+            team = {
+              id: match.id,
+              name: match.name,
+              eventId: match.eventId,
+              leaderId: match.members?.[0]?.userId || '',
+              members: (match.members || []).map((m: any) => ({
+                userId: m.userId,
+                name: m.user?.name || '',
+                email: m.user?.email || '',
+                role: 'member',
+                joinedAt: new Date(),
+              })),
+              inviteCode: deriveInviteCode(match.id),
+              maxSize: 5,
+              description: '',
+              skills: [],
+              status: 'forming',
+            } as Team;
+          }
+        } catch {}
+      }
       if (!team) {
         toast.error('Invalid code', 'Team not found with this invite code');
         return;
       }
 
-      if (team.members.length >= team.maxSize) {
-        toast.error('Team full', 'This team has reached maximum capacity');
-        return;
-      }
+      // Join team via backend
+      await apiFetch(`/api/teams/join`, { method: 'POST', body: { teamId: team.id } });
 
-      // Add user to team
-      const updatedTeam = {
-        ...team,
-        members: [...team.members, {
-          userId: user?.id || 'user-1',
-          name: user?.name || 'User',
-          email: user?.email || 'user@example.com',
-          role: 'member' as const,
-          joinedAt: new Date(),
-          skills: []
-        }]
-      };
-
-      setMyTeams(prev => [...prev, updatedTeam]);
-      setAvailableTeams(prev => prev.filter(t => t.id !== team.id));
+      setMyTeams(prev => {
+        const updated = [...prev, team!];
+        localStorage.setItem(myTeamsStorageKey, JSON.stringify(updated));
+        return updated;
+      });
+      setAvailableTeams(prev => {
+        const updated = prev.filter(t => t.id !== team!.id);
+        localStorage.setItem(availableTeamsStorageKey, JSON.stringify(updated));
+        return updated;
+      });
       setShowJoinModal(false);
       setInviteCode('');
       toast.success('Joined team!', `Welcome to ${team.name}`);
@@ -310,12 +450,33 @@ export const TeamManagement: React.FC = () => {
     setTimeout(() => setCopiedCode(''), 2000);
   };
 
+  const handleShareInvite = async (team: Team) => {
+    try {
+      const joinUrl = `${window.location.origin}/dashboard/teams?action=join`;
+      const message = `Join my team "${team.name}"!\nInvite code: ${team.inviteCode}\nJoin here: ${joinUrl}`;
+      const nav: any = navigator as any;
+      if (nav?.share) {
+        await nav.share({ title: 'Team Invite', text: message, url: joinUrl });
+        toast.success('Invite shared');
+      } else {
+        await navigator.clipboard.writeText(message);
+        toast.success('Invite message copied', 'Paste it in chat or email');
+      }
+    } catch {
+      toast.error('Share failed', 'Please try again');
+    }
+  };
+
   const handleLeaveTeam = async (teamId: string) => {
     setIsLoading(true);
     try {
       await new Promise(resolve => setTimeout(resolve, 1000));
       
-      setMyTeams(prev => prev.filter(t => t.id !== teamId));
+      setMyTeams(prev => {
+        const updated = prev.filter(t => t.id !== teamId);
+        localStorage.setItem(myTeamsStorageKey, JSON.stringify(updated));
+        return updated;
+      });
       toast.success('Left team', 'You have left the team successfully');
     } catch (error) {
       toast.error('Failed to leave team', 'Please try again');
@@ -329,11 +490,15 @@ export const TeamManagement: React.FC = () => {
     try {
       await new Promise(resolve => setTimeout(resolve, 1000));
       
-      setMyTeams(prev => prev.map(team => 
-        team.id === teamId 
-          ? { ...team, members: team.members.filter(m => m.userId !== memberId) }
-          : team
-      ));
+      setMyTeams(prev => {
+        const updated = prev.map(team => 
+          team.id === teamId 
+            ? { ...team, members: team.members.filter(m => m.userId !== memberId) }
+            : team
+        );
+        localStorage.setItem(myTeamsStorageKey, JSON.stringify(updated));
+        return updated;
+      });
       toast.success('Member removed', 'Team member has been removed');
     } catch (error) {
       toast.error('Failed to remove member', 'Please try again');
@@ -364,7 +529,7 @@ export const TeamManagement: React.FC = () => {
 
   const filteredAvailableTeams = availableTeams.filter(team =>
     team.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    team.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    (team.description || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
     team.skills.some(skill => skill.toLowerCase().includes(searchTerm.toLowerCase()))
   );
 
@@ -440,7 +605,7 @@ export const TeamManagement: React.FC = () => {
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   {myTeams.map((team) => (
-                    <Card key={team.id} hover roleColor="green">
+                    <Card key={team.id} hover roleColor="green" id={`team-${team.id}`}>
                       <div className="flex items-start justify-between mb-4">
                         <div>
                           <h3 className="text-xl font-orbitron font-bold text-white mb-1">
@@ -475,7 +640,7 @@ export const TeamManagement: React.FC = () => {
                         )}
                       </div>
 
-                      <p className="text-gray-400 text-sm mb-4">{team.description}</p>
+                      <p className="text-gray-400 text-sm mb-4">{team.description || ''}</p>
 
                       {/* Skills */}
                       <div className="mb-4">
@@ -533,24 +698,44 @@ export const TeamManagement: React.FC = () => {
                             <div className="text-sm font-medium text-gray-300">Invite Code</div>
                             <div className="text-neon-green font-mono">{team.inviteCode}</div>
                           </div>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleCopyInviteCode(team.inviteCode)}
-                            roleColor="green"
-                          >
-                            {copiedCode === team.inviteCode ? (
-                              <Check className="w-4 h-4" />
-                            ) : (
-                              <Copy className="w-4 h-4" />
-                            )}
-                          </Button>
+                          <div className="flex items-center space-x-2">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleShareInvite(team)}
+                              roleColor="green"
+                            >
+                              Share
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleCopyInviteCode(team.inviteCode)}
+                              roleColor="green"
+                            >
+                              {copiedCode === team.inviteCode ? (
+                                <Check className="w-4 h-4" />
+                              ) : (
+                                <Copy className="w-4 h-4" />
+                              )}
+                            </Button>
+                          </div>
                         </div>
                       </div>
 
                       {/* Actions */}
                       <div className="flex space-x-2">
-                        <Button variant="outline" size="sm" className="flex-1" roleColor="green">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="flex-1"
+                          roleColor="green"
+                          onClick={() => {
+                            setSelectedTeam(team);
+                            setShowChatModal(true);
+                            loadChat(team);
+                          }}
+                        >
                           <MessageSquare className="w-4 h-4" />
                           Chat
                         </Button>
@@ -620,7 +805,7 @@ export const TeamManagement: React.FC = () => {
                       <div className="mb-4">
                         <div className="text-sm font-medium text-gray-300 mb-2">Skills Needed</div>
                         <div className="flex flex-wrap gap-2">
-                          {team.skills.map((skill, index) => (
+                          {(team.skills || []).map((skill, index) => (
                             <span
                               key={index}
                               className="px-2 py-1 bg-neon-green/20 text-neon-green rounded text-xs"
@@ -890,6 +1075,38 @@ export const TeamManagement: React.FC = () => {
             >
               Send Invite
             </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Team Chat Modal */}
+      <Modal
+        isOpen={showChatModal}
+        onClose={() => setShowChatModal(false)}
+        title={`Team Chat${selectedTeam ? ` • ${selectedTeam.name}` : ''}`}
+        roleColor="green"
+      >
+        <div className="space-y-4">
+          <div className="max-h-64 overflow-y-auto space-y-3 pr-1">
+            {chatMessages.length === 0 ? (
+              <div className="text-gray-500 text-sm">No messages yet. Start the conversation!</div>
+            ) : (
+              chatMessages.map((m) => (
+                <div key={m.id} className="p-2 bg-gray-900/50 rounded border border-gray-800">
+                  <div className="text-xs text-gray-500 mb-1">{new Date(m.createdAt).toLocaleString()}</div>
+                  <div className="text-gray-200 text-sm whitespace-pre-wrap">{m.content}</div>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="flex space-x-2">
+            <input
+              className="neon-input flex-1 px-4 py-2.5 text-white rounded-lg bg-black/90"
+              placeholder="Type a message..."
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+            />
+            <Button roleColor="green" onClick={sendChat} disabled={!chatInput.trim()}>Send</Button>
           </div>
         </div>
       </Modal>

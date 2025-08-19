@@ -19,6 +19,7 @@ import { Card } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
 import { useAuth } from '../../contexts/AuthContext';
 import { Event } from '../../types';
+import { apiFetch } from '../../lib/api';
 
 export const EventDiscovery: React.FC = () => {
   const { user } = useAuth();
@@ -28,6 +29,48 @@ export const EventDiscovery: React.FC = () => {
   const [selectedFilter, setSelectedFilter] = useState('all');
   const [selectedTheme, setSelectedTheme] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
+
+  const mergeWithLocalPublished = (base: Event[]) => {
+    const stored: Event[] = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i) as string;
+        if (key && key.startsWith('hv_events_')) {
+          const list = JSON.parse(localStorage.getItem(key) || '[]');
+          list.forEach((e: any) => {
+            if (e.status === 'published') {
+              stored.push({
+                id: e.id,
+                title: e.title,
+                description: e.description || '',
+                theme: e.theme || 'General',
+                startDate: new Date(e.startDate),
+                endDate: new Date(e.endDate),
+                registrationDeadline: new Date(e.registrationDeadline || e.startDate),
+                mode: e.mode,
+                location: e.location || (e.mode === 'online' ? 'Virtual' : ''),
+                maxTeamSize: e.maxTeamSize || 4,
+                prizes: e.prizes || [],
+                sponsors: e.sponsors || [],
+                tracks: e.tracks || [],
+                rules: e.rules || 'Standard rules',
+                timeline: e.timeline || [],
+                organizerId: e.organizerId,
+                status: 'published',
+                registrations: e.registrations || 0,
+                maxParticipants: e.maxParticipants || 100,
+                bannerUrl: e.bannerUrl,
+                rounds: e.rounds || []
+              });
+            }
+          });
+        }
+      }
+    } catch {}
+    const byId = new Map<string, Event>();
+    [...base, ...stored].forEach(ev => byId.set(ev.id, ev));
+    return Array.from(byId.values());
+  };
 
   const filters = [
     { id: 'all', label: 'All Events' },
@@ -55,8 +98,82 @@ export const EventDiscovery: React.FC = () => {
   ];
 
   useEffect(() => {
-    // Mock events data
-    const mockEvents: Event[] = [
+    // First try API; fallback to local organizer store + mock
+    (async () => {
+      setIsLoading(true);
+      try {
+        const apiEvents = await apiFetch<any[]>(`/api/events`);
+        const mapped: Event[] = (apiEvents || []).map((e: any) => ({
+          id: e.id,
+          title: e.name,
+          description: e.description || '',
+          theme: e.theme || 'General',
+          startDate: new Date(e.startAt),
+          endDate: new Date(e.endAt),
+          registrationDeadline: new Date(e.startAt),
+          mode: e.online ? 'online' : 'offline',
+          location: e.location || (e.online ? 'Virtual' : ''),
+          maxTeamSize: 4,
+          prizes: (e.prizes || []).map((p: any, idx: number) => ({ rank: idx + 1, amount: p.title || '', description: p.description || '' })),
+          sponsors: (e.sponsors || []).map((s: any) => ({ name: s.name, logo: s.logoUrl || '', tier: 'gold' as const })),
+          tracks: (e.tracks || []).map((t: any) => t.name),
+          rules: (e.rules || []).map((r: any) => r.text).join('\n'),
+          timeline: [],
+          organizerId: e.organizerId,
+          status: (e.status as any) || 'published',
+          registrations: Array.isArray(e.registrations) ? e.registrations.length : (e.registrations || 0),
+          maxParticipants: e.maxParticipants || 200,
+          bannerUrl: '',
+          rounds: [],
+        }));
+        // Keep going to merge with organizer local events below; do not early return
+        let aggregate: Event[] = mapped;
+        // Merge in organizer-published events saved in localStorage
+        const stored: Event[] = [];
+        try {
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i) as string;
+            if (key && key.startsWith('hv_events_')) {
+              const list = JSON.parse(localStorage.getItem(key) || '[]');
+              list.forEach((e: any) => {
+                if (e.status === 'published') {
+                  stored.push({
+                    id: e.id,
+                    title: e.title,
+                    description: e.description || '',
+                    theme: e.theme || 'General',
+                    startDate: new Date(e.startDate),
+                    endDate: new Date(e.endDate),
+                    registrationDeadline: new Date(e.registrationDeadline),
+                    mode: e.mode,
+                    location: e.location || (e.mode === 'online' ? 'Virtual' : ''),
+                    maxTeamSize: e.maxTeamSize || 4,
+                    prizes: e.prizes || [],
+                    sponsors: e.sponsors || [],
+                    tracks: e.tracks || [],
+                    rules: e.rules || 'Standard rules',
+                    timeline: e.timeline || [],
+                    organizerId: e.organizerId,
+                    status: 'published',
+                    registrations: e.registrations || 0,
+                    maxParticipants: e.maxParticipants || 100,
+                    bannerUrl: e.bannerUrl,
+                    rounds: e.rounds || []
+                  });
+                }
+              });
+            }
+          }
+        } catch {}
+        const byId = new Map<string, Event>();
+        [...aggregate, ...stored].forEach(ev => byId.set(ev.id, ev));
+        const mergedList = Array.from(byId.values());
+        setEvents(mergedList);
+        setFilteredEvents(mergedList);
+        setIsLoading(false);
+        return;
+      } catch {}
+      const mockEvents: Event[] = [
       {
         id: '1',
         title: 'AI Innovation Challenge',
@@ -235,13 +352,26 @@ export const EventDiscovery: React.FC = () => {
       }
     } catch {}
 
-    // Merge by id, prefer stored entries for recency
-    const byId = new Map<string, Event>();
-    [...mockEvents, ...stored].forEach(ev => byId.set(ev.id, ev));
-    const merged = Array.from(byId.values());
-    setEvents(merged);
-    setFilteredEvents(merged);
-    setIsLoading(false);
+      // Merge by id, prefer stored entries for recency
+      const byId = new Map<string, Event>();
+      [...mockEvents, ...stored].forEach(ev => byId.set(ev.id, ev));
+      const merged = Array.from(byId.values());
+      setEvents(merged);
+      setFilteredEvents(merged);
+      setIsLoading(false);
+    })();
+  }, []);
+
+  // Live refresh when organizer publishes/unpublishes in another tab/session on same origin
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (e.key.startsWith('hv_events_') || e.key === 'hv_events_updated') {
+        setEvents(prev => mergeWithLocalPublished(prev));
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   useEffect(() => {

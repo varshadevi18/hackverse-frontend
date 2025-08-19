@@ -14,7 +14,7 @@ export const Auth: React.FC = () => {
   const [activeTab, setActiveTab] = useState('login');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const { login, register, isLoading } = useAuth();
+  const { login, register, isLoading, refreshSession } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
 
@@ -24,6 +24,7 @@ export const Auth: React.FC = () => {
     password: '',
     rememberMe: false
   });
+  const [loginError, setLoginError] = useState('');
 
   // Register form state
   const [registerData, setRegisterData] = useState({
@@ -37,13 +38,14 @@ export const Auth: React.FC = () => {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    
+    setLoginError('');
     try {
       await login(loginData.email, loginData.password);
       toast.success('Welcome back!', 'Successfully logged in');
       navigate('/dashboard');
     } catch (err) {
       toast.error('Login failed', 'Invalid email or password');
+      setLoginError('Incorrect email or password');
     }
   };
 
@@ -69,8 +71,13 @@ export const Auth: React.FC = () => {
     }
   };
 
-  const handleSocialLogin = (provider: string) => {
-    toast.info('Coming soon!', `${provider} login will be available soon`);
+  const handleSocialLogin = async (provider: 'Google' | 'GitHub') => {
+    // Start NextAuth OAuth flow
+    const base = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:3000';
+    const callbackUrl = encodeURIComponent(window.location.origin + '/auth');
+    const url = `${base}/api/auth/signin/${provider.toLowerCase()}?callbackUrl=${callbackUrl}`;
+    // Use full-page redirect to ensure cookies are set on the API domain
+    window.location.href = url;
   };
 
   const tabs = [
@@ -109,12 +116,21 @@ export const Auth: React.FC = () => {
           <div className="mt-6">
             {activeTab === 'login' ? (
               <form onSubmit={handleLogin} className="space-y-6">
+                {loginError && (
+                  <div
+                    className="bg-red-900/20 border border-red-500 rounded-lg p-3 text-red-400 text-sm"
+                    role="alert"
+                    aria-live="assertive"
+                  >
+                    {loginError}
+                  </div>
+                )}
                 <Input
                   type="email"
                   label="Email Address"
                   icon={<Mail className="w-4 h-4" />}
                   value={loginData.email}
-                  onChange={(e) => setLoginData(prev => ({ ...prev, email: e.target.value }))}
+                  onChange={(e) => { setLoginData(prev => ({ ...prev, email: e.target.value })); if (loginError) setLoginError(''); }}
                   required
                   autoComplete="email"
                 />
@@ -125,9 +141,10 @@ export const Auth: React.FC = () => {
                     label="Password"
                     icon={<Lock className="w-4 h-4" />}
                     value={loginData.password}
-                    onChange={(e) => setLoginData(prev => ({ ...prev, password: e.target.value }))}
+                    onChange={(e) => { setLoginData(prev => ({ ...prev, password: e.target.value })); if (loginError) setLoginError(''); }}
                     required
                     autoComplete="current-password"
+                    error={loginError || undefined}
                   />
                   <button
                     type="button"

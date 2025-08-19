@@ -7,6 +7,7 @@ import { Input } from '../../components/ui/Input';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../hooks/useToast';
 import { Calendar, Users, Megaphone, UserCheck, BarChart3, Trash2, Edit3, Eye, UploadCloud, DownloadCloud } from 'lucide-react';
+import { apiFetch } from '../../lib/api';
 
 type LiteEvent = {
   id: string;
@@ -34,7 +35,9 @@ export const MyEvents: React.FC = () => {
   const [editing, setEditing] = useState<LiteEvent | null>(null);
   const [editDraft, setEditDraft] = useState<Partial<LiteEvent>>({});
 
-  const roleColor = useMemo(() => 'blue' as const, []);
+  const roleColor = useMemo(() => (user?.role === 'organizer' ? 'blue' : user?.role === 'judge' ? 'orange' : 'green') as const, [user?.role]);
+  const [participantRegs, setParticipantRegs] = useState<Array<{ eventId: string; teamId?: string; eventTitle?: string }>>([]);
+  const [participantLoading, setParticipantLoading] = useState(false);
   const storageKey = useMemo(() => `hv_events_${user?.id || 'anon'}`,[user?.id]);
 
   const load = () => {
@@ -61,6 +64,8 @@ export const MyEvents: React.FC = () => {
   const save = (updated: LiteEvent[]) => {
     localStorage.setItem(storageKey, JSON.stringify(updated));
     setEvents(updated);
+    // Signal other tabs to refresh discovery
+    localStorage.setItem('hv_events_updated', String(Date.now()));
   };
 
   const togglePublish = (id: string) => {
@@ -132,10 +137,102 @@ export const MyEvents: React.FC = () => {
     }));
     localStorage.setItem(`hv_submissions_${eventId}`, JSON.stringify(subs));
   };
+  // Participant: load registrations from backend (fallback to local)
+  useEffect(() => {
+    if (user?.role !== 'organizer') {
+      (async () => {
+        setParticipantLoading(true);
+        try {
+          const regs = await apiFetch<any[]>(`/api/registrations`);
+          const mapped = (regs || []).map(r => ({
+            eventId: r.event?.id || r.eventId,
+            teamId: r.team?.id,
+            eventTitle: r.event?.name || r.event?.title || 'Event'
+          }));
+          // Enrich with local teams if teamId missing
+          try {
+            const localTeams: Array<{ id: string; eventId: string }> = JSON.parse(localStorage.getItem(`hv_myteams_${user?.id}`) || '[]');
+            const enriched = mapped.map(reg => reg.teamId ? reg : ({
+              ...reg,
+              teamId: localTeams.find(t => t.eventId === reg.eventId)?.id
+            }));
+            setParticipantRegs(enriched);
+          } catch {
+            setParticipantRegs(mapped);
+          }
+        } catch {
+          // Fallback: local storage
+          const localRegs: Array<{ eventId: string; teamId?: string; eventTitle?: string }> = JSON.parse(localStorage.getItem(`hv_regs_${user?.id}`) || '[]');
+          // Also enrich local regs with local teams in case teamId missing
+          try {
+            const localTeams: Array<{ id: string; eventId: string }> = JSON.parse(localStorage.getItem(`hv_myteams_${user?.id}`) || '[]');
+            const enriched = localRegs.map(reg => reg.teamId ? reg : ({
+              ...reg,
+              teamId: localTeams.find(t => t.eventId === reg.eventId)?.id
+            }));
+            setParticipantRegs(enriched);
+          } catch {
+            setParticipantRegs(localRegs);
+          }
+        } finally {
+          setParticipantLoading(false);
+        }
+      })();
+    }
+  }, [user?.id, user?.role]);
 
   if (isLoading) {
     return (
       <div className="p-6"><div className="w-16 h-16 border-4 border-neon-blue/30 border-t-neon-blue rounded-full animate-spin mx-auto" /></div>
+    );
+  }
+
+  // Participant view: show teams/registrations instead of create event CTA
+  if (user?.role !== 'organizer') {
+    return (
+      <div className="p-6 space-y-6">
+        <h1 className="text-2xl font-orbitron font-bold">My Events</h1>
+        {participantLoading ? (
+          <Card roleColor={roleColor}><div className="w-16 h-16 border-4 border-neon-green/30 border-t-neon-green rounded-full animate-spin" /></Card>
+        ) : participantRegs.length === 0 ? (
+          <Card roleColor={roleColor}>
+            <p className="text-gray-400">No registrations yet. Discover and join events.</p>
+            <Link to="/dashboard/events"><Button className="mt-4" roleColor={roleColor}>Discover Events</Button></Link>
+          </Card>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {participantRegs.map((r) => (
+              <Card key={r.eventId} roleColor={roleColor} className="space-y-2" hover>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xl font-bold">{r.eventTitle || 'Event'}</h3>
+                    <p className="text-neon-green text-sm">Registered</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 pt-2">
+                  {r.teamId ? (
+                    <Link to={`/dashboard/teams?team=${r.teamId}`}>
+                      <Button variant="outline" size="sm" roleColor={roleColor}>View Team</Button>
+                    </Link>
+                  ) : (
+                    <>
+                      <Link to={`/dashboard/teams?action=create&event=${r.eventId}`}>
+                        <Button variant="outline" size="sm" roleColor={roleColor}>Create Team</Button>
+                      </Link>
+                      <Link to={`/dashboard/teams?action=join`}>
+                        <Button variant="outline" size="sm" roleColor={roleColor}>Join Team</Button>
+                      </Link>
+                    </>
+                  )}
+                  <Link to={`/events/${r.eventId}`}>
+                    <Button variant="outline" size="sm" roleColor={roleColor}>Event Details</Button>
+                  </Link>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -226,5 +323,6 @@ export const MyEvents: React.FC = () => {
 };
 
 export default MyEvents;
+
 
 

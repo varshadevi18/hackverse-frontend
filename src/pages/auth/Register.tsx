@@ -35,7 +35,8 @@ export const Register: React.FC = () => {
       await register(formData.email, formData.password, formData.name, formData.role);
       navigate('/dashboard');
     } catch (err) {
-      setError('Registration failed. Please try again.');
+      const message = (err as Error)?.message || 'Registration failed. Please try again.';
+      setError(message);
     }
   };
 

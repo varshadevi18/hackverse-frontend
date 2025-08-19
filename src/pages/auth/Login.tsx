@@ -23,7 +23,7 @@ export const Login: React.FC = () => {
       await login(email, password);
       navigate('/dashboard');
     } catch (err) {
-      setError('Invalid email or password');
+      setError('Incorrect email or password');
     }
   };
 
@@ -47,7 +47,11 @@ export const Login: React.FC = () => {
         <Card>
           <form onSubmit={handleSubmit} className="space-y-6">
             {error && (
-              <div className="bg-red-900/20 border border-red-500 rounded-lg p-3 text-red-400 text-sm">
+              <div
+                className="bg-red-900/20 border border-red-500 rounded-lg p-3 text-red-400 text-sm"
+                role="alert"
+                aria-live="assertive"
+              >
                 {error}
               </div>
             )}
@@ -57,7 +61,7 @@ export const Login: React.FC = () => {
               label="Email Address"
               icon={<Mail className="w-4 h-4" />}
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(e) => { setEmail(e.target.value); if (error) setError(''); }}
               required
               autoComplete="email"
             />
@@ -68,9 +72,10 @@ export const Login: React.FC = () => {
                 label="Password"
                 icon={<Lock className="w-4 h-4" />}
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => { setPassword(e.target.value); if (error) setError(''); }}
                 required
                 autoComplete="current-password"
+                error={error || undefined}
               />
               <button
                 type="button"
@@ -105,7 +110,16 @@ export const Login: React.FC = () => {
               </div>
             </div>
 
-            <Button type="button" variant="outline" className="w-full">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              onClick={() => {
+                const base = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:3000';
+                const callbackUrl = encodeURIComponent(window.location.origin + '/auth');
+                window.location.href = `${base}/api/auth/signin/google?callbackUrl=${callbackUrl}`;
+              }}
+            >
               <svg className="w-5 h-5 mr-2" viewBox="0 0 24 24">
                 <path fill="currentColor" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
                 <path fill="currentColor" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>

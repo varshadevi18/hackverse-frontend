@@ -24,6 +24,7 @@ import { Input } from '../../components/ui/Input';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../hooks/useToast';
 import { Event } from '../../types';
+import { apiFetch } from '../../lib/api';
 
 export const EventDetails: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -40,7 +41,41 @@ export const EventDetails: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
-    // Try to load from organizer stores first
+    // Try backend first
+    (async () => {
+      if (!id) return;
+      try {
+        const e = await apiFetch<any>(`/api/events/${id}`);
+        // Ensure backend provided essential fields; otherwise skip to local fallback
+        if (e && (e.startAt || e.startDate)) {
+          const loaded: Event = {
+            id: e.id,
+            title: e.name,
+            description: e.description || '',
+            theme: e.theme || 'General',
+            startDate: new Date(e.startAt),
+            endDate: new Date(e.endAt),
+            registrationDeadline: new Date(e.startAt),
+            mode: e.online ? 'online' : 'offline',
+            location: e.location || (e.online ? 'Virtual' : ''),
+            maxTeamSize: 4,
+            prizes: (e.prizes || []).map((p: any, idx: number) => ({ rank: idx + 1, amount: p.title || '', description: p.description || '' })),
+            sponsors: (e.sponsors || []).map((s: any) => ({ name: s.name, logo: s.logoUrl || '', tier: 'gold' as const })),
+            tracks: (e.tracks || []).map((t: any) => t.name),
+            rules: (e.rules || []).map((r: any) => r.text).join('\n'),
+            timeline: [],
+            organizerId: e.organizerId,
+            status: 'published',
+            registrations: (e.registrations || []).length || 0,
+            maxParticipants: 200,
+            bannerUrl: '',
+            rounds: [],
+          };
+          setEvent(loaded);
+        }
+      } catch {}
+    })();
+    // Try to load from organizer stores next
     let found: any | null = null;
     try {
       for (let i = 0; i < localStorage.length; i++) {
@@ -53,7 +88,7 @@ export const EventDetails: React.FC = () => {
       }
     } catch {}
 
-    if (found) {
+    if (!event && found) {
       const loaded: Event = {
         id: found.id,
         title: found.title,
@@ -106,11 +141,19 @@ export const EventDetails: React.FC = () => {
       setEvent(mock);
     }
 
-    // Check if current user is registered for this event
-    if (user && id) {
-      const regKey = `hv_reg_${user.id}_${id}`;
-      setIsRegistered(!!localStorage.getItem(regKey));
-    }
+    // Check registration from backend first, fallback to local
+    (async () => {
+      if (user && id) {
+        try {
+          const regs = await apiFetch<any[]>(`/api/registrations`);
+          const has = (regs || []).some(r => (r.event?.id || r.eventId) === id);
+          setIsRegistered(has);
+        } catch {
+          const regKey = `hv_reg_${user.id}_${id}`;
+          setIsRegistered(!!localStorage.getItem(regKey));
+        }
+      }
+    })();
   }, [id, user]);
 
   const handleRegister = async () => {
@@ -122,23 +165,17 @@ export const EventDetails: React.FC = () => {
 
     setIsLoading(true);
     try {
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      
-      // Persist registration
-      if (id) {
-        localStorage.setItem(`hv_reg_${user.id}_${id}`, '1');
-      }
+      if (!id) return;
+      await apiFetch('/api/registrations', { method: 'POST', body: { eventId: id } });
+      localStorage.setItem(`hv_reg_${user.id}_${id}`, '1');
       setIsRegistered(true);
       setShowRegistrationModal(false);
       toast.success('Registration successful!', `You've been registered for ${event?.title}`);
-      
-      // If team registration, create team
       if (registrationType === 'team' && teamName) {
         toast.info('Team created!', `Team "${teamName}" has been created. Invite your teammates!`);
       }
     } catch (error) {
-      toast.error('Registration failed', 'Please try again later');
+      toast.error('Registration failed', (error as any)?.message || 'Please try again later');
     } finally {
       setIsLoading(false);
     }
@@ -147,14 +184,13 @@ export const EventDetails: React.FC = () => {
   const handleUnregister = async () => {
     setIsLoading(true);
     try {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      if (user && id) {
-        localStorage.removeItem(`hv_reg_${user.id}_${id}`);
-      }
+      if (!id) return;
+      await apiFetch(`/api/registrations?eventId=${id}`, { method: 'DELETE' });
+      if (user) localStorage.removeItem(`hv_reg_${user.id}_${id}`);
       setIsRegistered(false);
       toast.success('Unregistered successfully', 'You have been removed from the event');
     } catch (error) {
-      toast.error('Failed to unregister', 'Please try again later');
+      toast.error('Failed to unregister', (error as any)?.message || 'Please try again later');
     } finally {
       setIsLoading(false);
     }
@@ -183,7 +219,10 @@ export const EventDetails: React.FC = () => {
   const isRegistrationOpen = () => {
     if (!event) return false;
     const now = new Date();
-    return now < new Date(event.registrationDeadline);
+    const deadlineSource = event.registrationDeadline || event.startDate;
+    const deadline = new Date(deadlineSource);
+    if (isNaN(deadline.getTime())) return true; // assume open if invalid
+    return now < deadline;
   };
 
   if (!event) {

@@ -10,7 +10,7 @@ type Participant = { id: string; name: string; email: string; registeredAt: stri
 
 export const Participants: React.FC = () => {
   const { user } = useAuth();
-  const roleColor = useMemo(() => 'blue' as const, []);
+  const roleColor = useMemo(() => (user?.role === 'organizer' ? 'blue' : user?.role === 'judge' ? 'orange' : 'green') as const, [user?.role]);
   const params = new URLSearchParams(useLocation().search);
   const [eventId, setEventId] = useState<string>(params.get('event') || '');
   const [participants, setParticipants] = useState<Participant[]>([]);
@@ -81,5 +81,6 @@ export const Participants: React.FC = () => {
 };
 
 export default Participants;
+
 
 

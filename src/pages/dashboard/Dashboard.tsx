@@ -214,7 +214,7 @@ export const Dashboard: React.FC = () => {
       default:
         return [
           { label: 'Find Events', icon: Calendar, to: '/dashboard/events', color: 'neon-button-green' },
-          { label: 'Join Team', icon: Users, to: '/dashboard/teams', color: 'neon-button' },
+          { label: 'Join Team', icon: Users, to: '/dashboard/teams?action=join', color: 'neon-button' },
           { label: 'Submit Project', icon: Code, to: '/dashboard/submissions', color: 'neon-button-blue' }
         ];
     }
